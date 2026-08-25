@@ -1,6 +1,6 @@
 ---
 name: requirement_dispatch
-description: "[SKILL_VERSION=2026-08-12.2] 在 104 侧把按 origin 三元组哈希隔离 session 的智伴需求及 WebUI 需求路由到固定的建单、受驱动批次执行、仓库级 /mission-stop 中断、运行时 /slot 并行仓库数、/repo-slot 每仓库 Issue 并发数与 /timeout-executor 控制、恢复 tick 或结果回调 wrapper。执行请求支持单 IID、离散 IID 列表、IID 闭区间、OPEN 未完成 Issue、OPEN 指定标签 Issue，以及用户明确要求的完成后自动合并；未显式指定分支时保留空值供 executor 按 Issue 元数据解析。dispatcher 从 executor scheduler state 派生后续外层 timeout，只在显式数字 project ID 定位时读取一次项目身份，不查询 GitLab Issue、不展开 IID 快照、不手写调度状态。"
+description: "[SKILL_VERSION=2026-08-25.1] 在 104 侧把按 origin 三元组哈希隔离 session 的智伴需求及 WebUI 需求路由到固定的建单、受驱动批次执行、仓库级 /mission-stop 中断、运行时 /slot 并行仓库数、/repo-slot 每仓库 Issue 并发数与 /timeout-executor 控制、恢复 tick 或结果回调 wrapper。执行请求支持单 IID、离散 IID 列表、IID 闭区间、OPEN 未完成 Issue、OPEN 指定标签 Issue，以及用户明确要求的完成后自动合并；未显式指定分支时保留空值供 executor 按 Issue 元数据解析。dispatcher 从 executor scheduler state 派生后续外层 timeout，只在显式数字 project ID 定位时读取一次项目身份，不查询 GitLab Issue、不展开 IID 快照、不手写调度状态。"
 allowed-tools: Bash, Read
 ---
 
@@ -292,13 +292,18 @@ wrapper 顺序固定：
 1. 修复 legacy single receipt/mirror/terminal bridge；
 2. 推进一条旧 FIFO；
 3. 再次修复 zero-match 或已终态 bridge；
-4. 旧 active/queue 清空后才发送 durable batch I1；
+4. 旧 active/queue 清空后，对本轮开始时已有的每个 durable batch I1 各投递一次；单条失败不阻塞后续条目；
 5. 重试未交付通知。
 
 stdout 固定为 `status=tick`，并含
 `legacy_recovery_before,legacy_queue,legacy_recovery_after,batch_outbox,notifications`。只按 JSON
 读取，不自行补跑内部脚本。executor agent 自身的 `RUN_EXECUTOR_BATCH_TICK` 由 executor
 固定 wrapper 与部署周期唤醒负责，dispatcher 不展开子代理启动调用。
+
+当本轮 outbox 只有零或一条可投递项时，`batch_outbox` 保持既有 compact 响应；有多条时返回
+`status=drained|partial` 的汇总，包含 `snapshot_count,attempted_count,accepted_count,
+retryable_failure_count,waiting_count,remaining_count,results`。`results` 按 durable 顺序列出每条
+compact 结果；每条在本轮最多尝试一次，避免失败项形成队首饥饿。
 
 ## 路径 D：I3 固定 handler
 

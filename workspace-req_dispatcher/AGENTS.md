@@ -55,6 +55,9 @@ slot、repo-slot、acpx timeout 与 mission stop 只能调用各自的顶层 wra
 被杀、断连或结果不明时停止，等待周期 tick 恢复已经持久化的同一 intent，不得读取 outbox 后
 重新调用 submit wrapper，否则会错误分配第二个 batch。
 
+周期 tick 通过 `drain_all_executor_batch_outbox.sh` 对 tick 开始时已有的每个 I1 各投递一次；
+单条 retryable failure 不得阻塞后续 I1，且同一 tick 不得无限重试失败项。
+
 路径 D 成功时，最终 assistant 内容必须逐字等于 `handle_executor_batch_event.sh` 的唯一 stdout
 JSON；禁止添加任何前后缀、Markdown 代码块、解释、中文总结或其他对象。handler 非零时不得
 伪造 ack。此规则同时适用于新旧 callback marker。

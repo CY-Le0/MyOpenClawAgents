@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Dispatcher recovery tick: evict stuck work, advance legacy FIFO, then I1 work.
+# Dispatcher recovery tick: evict stuck work, advance legacy FIFO, then drain
+# every I1 request present at tick start once.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,7 +11,7 @@ ensure_state_dirs
 EVICT_STUCK_SCRIPT="${EVICT_STUCK_SCRIPT:-${SCRIPT_DIR}/evict_stuck.sh}"
 RECOVER_LEGACY_EXECUTOR_BATCH_BRIDGE_SCRIPT="${RECOVER_LEGACY_EXECUTOR_BATCH_BRIDGE_SCRIPT:-${SCRIPT_DIR}/recover_legacy_executor_batch_bridge.sh}"
 DRAIN_EXECUTOR_QUEUE_SCRIPT="${DRAIN_EXECUTOR_QUEUE_SCRIPT:-${SCRIPT_DIR}/drain_executor_queue.sh}"
-DRAIN_EXECUTOR_BATCH_OUTBOX_SCRIPT="${DRAIN_EXECUTOR_BATCH_OUTBOX_SCRIPT:-${SCRIPT_DIR}/drain_executor_batch_outbox.sh}"
+DRAIN_EXECUTOR_BATCH_OUTBOX_SCRIPT="${DRAIN_EXECUTOR_BATCH_OUTBOX_SCRIPT:-${SCRIPT_DIR}/drain_all_executor_batch_outbox.sh}"
 DRAIN_EXECUTOR_BATCH_NOTIFICATIONS_SCRIPT="${DRAIN_EXECUTOR_BATCH_NOTIFICATIONS_SCRIPT:-${SCRIPT_DIR}/drain_executor_batch_notifications.sh}"
 
 "${BASH}" "${EVICT_STUCK_SCRIPT}" >/dev/null

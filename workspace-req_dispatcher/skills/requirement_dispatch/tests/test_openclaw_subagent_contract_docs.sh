@@ -49,7 +49,7 @@ grep -Fq '`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`' "${WORKSPACE_DIR}/config/README
 if grep -Fq '或裸 agent 名' "${WORKSPACE_DIR}/config/README.md"; then
   fail "deployment docs must not advertise an unpinned bare callback agent"
 fi
-grep -Fq 'SKILL_VERSION=2026-08-12.2' "${SKILL_DIR}/SKILL.md" \
+grep -Fq 'SKILL_VERSION=2026-08-25.1' "${SKILL_DIR}/SKILL.md" \
   || fail "req_dispatcher skill version must match the current release version"
 grep -Fq '`resolve_gitlab_project_id.sh` 对显式正整数 ID 调用一次只读 `GET projects/<id>`' \
   "${SKILL_DIR}/SKILL.md" \

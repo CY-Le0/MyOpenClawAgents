@@ -156,6 +156,10 @@ bash scripts/run_executor_batch_tick.sh
 }
 ```
 
+`batch_outbox` 在零或一条可投递项时保持原 compact 结果；多条时为
+`status=drained|partial` 汇总，并在 `results` 中按 durable 顺序保留每条 compact 结果。
+每个 tick-start intent 最多尝试一次，失败项不会阻塞后续项。
+
 不得根据子对象自行调用内部脚本。
 
 ### Dispatcher I3 callback
@@ -264,9 +268,10 @@ MR 目标跟随最终处理基准。仅给出普通 MR 目标但没有完成后�
 `executor_batch_outbox.json`。旧 `executor_queue.json` 的 active 或 queue 非空时，状态固定为
 `waiting_for_legacy_drain`，I1 调用次数必须为零。
 
-旧队列清空后，`drain_executor_batch_outbox.sh` 以 intent 中原始 payload 发送。调用失败、
+旧队列清空后，submit 的定向路径由 `drain_executor_batch_outbox.sh` 发送当前 intent；周期 tick
+由 `drain_all_executor_batch_outbox.sh` 对 tick 开始时已有的每个 intent 各发送一次。调用失败、
 ack 丢失或进程中断只增加 attempts/保留错误，后续仍使用同一
-`batch_id/correlation_id/payload`。
+`batch_id/correlation_id/payload`；单条失败不会阻塞本轮后续 intent，也不会在同一 tick 内反复重试。
 
 submit 使用 `BATCH_ID` 定向 drain。若并发 tick 已把该 batch 标成 `accepted`，定向调用只从
 outbox 重建 `record_status=duplicate` 的 compact acceptance，不再调用 executor；若另一个进程

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Deliver at most one persisted I1 request. Failed/ambiguous delivery stays queued.
+# Deliver one persisted I1 request. Failed/ambiguous delivery stays queued.
+# Periodic recovery uses drain_all_executor_batch_outbox.sh so a failed request
+# cannot starve later requests in the same tick.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
