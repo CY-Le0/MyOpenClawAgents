@@ -41,6 +41,11 @@ wrapper also reconciles exact persisted children against OpenClaw's global
 session registry and invokes the authenticated ingester only for a proven
 terminal entry. This recovery is not delegated to `subagents list`, whose view
 is scoped to the current requester session.
+Every cleanup target in the current Path D envelope is fresh authorization,
+even if an older turn returned the same target or a prior attempt reported it
+done/not-found. Process cleanup first without consulting chat history, then
+continue through any independent reconciliation and spawn grant in the same
+envelope; a stale child in one repository is never a global scheduling barrier.
 Natural-language questions are not heartbeat or spawn triggers. They never
 authorize scheduler mutation or manual runtime recovery; an ambiguous emitted
 spawn is reconciled only when Path D returns the fixed runtime-evidence action.

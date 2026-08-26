@@ -94,6 +94,9 @@ the marker binds its SHA-256, Issue, execution, branch, and business commit.
 The periodic executor tick processes only that finalized result under the
 exact job/generation/token-digest fence and emits `cleanup_actions[]` for the
 stale native child if OpenClaw never schedules the outer model's final turn.
+Cleanup targets remain job-scoped runtime actions: they are carried through the
+final tick envelope without preventing reservation or spawn for an independent
+repository, and every repeated appearance remains fresh kill authorization.
 
 `run_acpx_attempt.sh` also writes exact-schema `${LOG_DIR}/acpx_terminal.json`
 as soon as the inner process exits. If no durable final result appears after

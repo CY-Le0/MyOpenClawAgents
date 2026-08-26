@@ -1363,11 +1363,12 @@ while IFS= read -r post_job; do
     fi
   fi
 
-  # cleanup_required is returned before the ordinary expired-running scan
-  # below. Perform its claim-fenced timeout reconciliation here once the same
-  # scheduler lease is due, otherwise a persistent acpx marker would shadow
-  # timeout recovery forever. A handled marker retry (notably finish-label
-  # blocked) wins and remains pending for the next marker-only tick.
+  # Post-acpx cleanup is carried alongside the rest of the tick instead of
+  # short-circuiting unrelated repositories. Perform claim-fenced timeout
+  # reconciliation here once the same scheduler lease is due, otherwise a
+  # persistent acpx marker would shadow timeout recovery forever. A handled
+  # marker retry (notably finish-label blocked) wins and remains pending for
+  # the next marker-only tick.
   post_updated_at="$(jq -r '.updated_at // -1' <<<"${post_job}")"
   if [ "${post_recovery_handled}" != true ] \
       && [[ "${post_updated_at}" =~ ^[0-9]+$ ]] \
@@ -1429,21 +1430,9 @@ while IFS= read -r post_job; do
   }')"
 done < <(jq -c '.[]' <<<"${POST_ACPX_RUNNING_JOBS}")
 
-if [ "$(jq -r 'length' <<<"${CLEANUP_ACTIONS}")" -gt 0 ]; then
-  jq -cn \
-    --argjson cleanup_actions "${CLEANUP_ACTIONS}" \
-    --argjson operation_results "${OPERATIONS}" '{
-    status:"cleanup_required",
-    spawn_grants:[],
-    reconcile_actions:[],
-    cleanup_actions:$cleanup_actions,
-    operation_results:$operation_results,
-    max_launch_retries:3,
-    backoff_seconds:2,
-    chat_summary:"executor batch tick recovered or reaped post-acpx subagent stalls"
-  }'
-  exit 0
-fi
+# Cleanup targets are exact, job-scoped runtime actions. Keep them in the final
+# envelope while continuing recovery, reservation, and top-up so one stale
+# child cannot head-of-line block an independent repository.
 
 # A runtime callback can be lost permanently across gateway/process failures.
 # Reconcile only positive-generation jobs whose durable running lease expired,
@@ -1782,11 +1771,17 @@ exec {EXECUTOR_TICK_LOCK_FD}>"${EXECUTOR_TICK_LOCK_FILE}"
 chmod 600 "${EXECUTOR_TICK_LOCK_FILE}" 2>/dev/null \
   || tick_die "executor tick lock must be private"
 if ! flock -n -x "${EXECUTOR_TICK_LOCK_FD}"; then
-  jq -cn '{
-    status:"idle",
+  TICK_LOCK_STATUS=idle
+  if [ "$(jq -r 'length' <<<"${CLEANUP_ACTIONS}")" -gt 0 ]; then
+    TICK_LOCK_STATUS=cleanup_required
+  fi
+  jq -cn \
+    --arg status "${TICK_LOCK_STATUS}" \
+    --argjson cleanup_actions "${CLEANUP_ACTIONS}" '{
+    status:$status,
     spawn_grants:[],
     reconcile_actions:[],
-    cleanup_actions:[],
+    cleanup_actions:$cleanup_actions,
     operation_results:[{operation:"tick_lock",status:"held"}],
     max_launch_retries:3,
     backoff_seconds:2,
@@ -2156,11 +2151,12 @@ if [ "${LAUNCH_ISOLATION_SCAN_COMPLETE}" = false ]; then
   jq -cn \
     --argjson operations "${OPERATIONS}" \
     --argjson reconcile_actions "${RECONCILE_ACTIONS}" \
+    --argjson cleanup_actions "${CLEANUP_ACTIONS}" \
     '{
       status:"tick_failed",
       spawn_grants:[],
       reconcile_actions:$reconcile_actions,
-      cleanup_actions:[],
+      cleanup_actions:$cleanup_actions,
       operation_results:$operations,
       max_launch_retries:3,
       backoff_seconds:2,
@@ -2220,9 +2216,11 @@ if [ "${RESERVE_RC}" -ne 0 ] || ! RESERVE_JSON="$(printf '%s' "${RESERVE_OUTPUT}
   append_operation "$(jq -cn --arg status "${RESERVE_FAILURE_STATUS}" '{
     operation:"reservation",status:$status
   }')"
-  jq -cn --argjson operations "${OPERATIONS}" '{
+  jq -cn \
+    --argjson operations "${OPERATIONS}" \
+    --argjson cleanup_actions "${CLEANUP_ACTIONS}" '{
     status:"tick_failed",spawn_grants:[],reconcile_actions:[],
-    cleanup_actions:[],
+    cleanup_actions:$cleanup_actions,
     operation_results:$operations,
     max_launch_retries:3,backoff_seconds:2,
     chat_summary:"executor reservation failed"
@@ -2315,9 +2313,11 @@ if ! flock -w "${active_lock_timeout}" -x "${ACTIVE_LOCK_FD}"; then
   }')"
   flock -u "${EXECUTOR_TICK_LOCK_FD}"
   exec {EXECUTOR_TICK_LOCK_FD}>&-
-  jq -cn --argjson operations "${OPERATIONS}" '{
+  jq -cn \
+    --argjson operations "${OPERATIONS}" \
+    --argjson cleanup_actions "${CLEANUP_ACTIONS}" '{
     status:"tick_failed",spawn_grants:[],reconcile_actions:[],
-    cleanup_actions:[],operation_results:$operations,
+    cleanup_actions:$cleanup_actions,operation_results:$operations,
     max_launch_retries:3,backoff_seconds:2,
     chat_summary:"executor active-continuation snapshot timed out"
   }'
@@ -3375,15 +3375,19 @@ while IFS= read -r grant; do
   fi
 done < <(jq -c '.[]' <<<"${CANDIDATES}")
 
+CLEANUP_COUNT="$(jq -r 'length' <<<"${CLEANUP_ACTIONS}")"
 if [ "$(jq -r 'length' <<<"${SPAWN_GRANTS}")" -gt 0 ]; then
   TICK_STATUS=ready
-  CHAT_SUMMARY="executor batch tick prepared $(jq -r 'length' <<<"${SPAWN_GRANTS}") spawn grant(s) and $(jq -r 'length' <<<"${RECONCILE_ACTIONS}") reconciliation action(s)"
+  CHAT_SUMMARY="executor batch tick prepared $(jq -r 'length' <<<"${SPAWN_GRANTS}") spawn grant(s), $(jq -r 'length' <<<"${RECONCILE_ACTIONS}") reconciliation action(s), and ${CLEANUP_COUNT} cleanup action(s)"
 elif [ "$(jq -r 'length' <<<"${RECONCILE_ACTIONS}")" -gt 0 ]; then
   TICK_STATUS=reconcile_required
-  CHAT_SUMMARY="executor batch tick requires runtime reconciliation before retry"
+  CHAT_SUMMARY="executor batch tick requires runtime reconciliation and carries ${CLEANUP_COUNT} cleanup action(s)"
 elif [ "${HAD_FAILURE}" = true ]; then
   TICK_STATUS=tick_failed
   CHAT_SUMMARY="executor batch tick completed with recoverable operation failures"
+elif [ "${CLEANUP_COUNT}" -gt 0 ]; then
+  TICK_STATUS=cleanup_required
+  CHAT_SUMMARY="executor batch tick recovered or reaped post-acpx subagent stalls"
 else
   TICK_STATUS=idle
   CHAT_SUMMARY="executor batch tick has no spawn grant"

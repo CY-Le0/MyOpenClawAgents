@@ -325,8 +325,10 @@ Each `cleanup_actions[]` item has `action:"kill"` and an exact native child
 session `target`. Durable-result cleanup is emitted only after Phase 6 has
 committed the claim-fenced worker result. Marker-only cleanup is emitted only
 after exact IID/attempt matching and the post-acpx grace period. Process these
-actions before reconciliation or spawning; a cleanup tick contains no spawn
-grant.
+actions before reconciliation or spawning. Treat every appearance in a current
+envelope as fresh authorization even when the target appeared in an older turn;
+never deduplicate cleanup against chat history. Cleanup is job-scoped, so the
+same envelope may also contain a grant for an independent repository.
 
 Driven `child_label` is generated only after the scheduler claim exists and has
 the fixed form `reqx-iid<IID>-gen<generation>-<40 lowercase hex>`. Its SHA-256

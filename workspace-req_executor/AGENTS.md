@@ -110,6 +110,12 @@ Core contract:
   or emit one
   `cleanup_actions[]` kill after the post-acpx watchdog expires. This is the
   recovery path when OpenClaw does not schedule the outer model's final turn.
+- Every cleanup action in the current wrapper envelope is fresh authorization:
+  execute it even if the same target appeared in an earlier turn or a previous
+  attempt returned done/not-found. Cleanup is job-local; process it first, then
+  continue through any independent reconciliation or spawn grant in that same
+  envelope. Never describe a cleanup as duplicate or use it to suppress work
+  for another repository.
 - `build_prompt.sh` writes `${LOG_DIR}/prompt.txt` from the issue title, description, and all non-system issue comments in every mode; continue mode also separates historical agent summaries.
 - Runtime state lives under `${REPO_PATH}/.req_executor/`.
 - There are no runtime basename, project data directory, or UI account-pool trigger/config fields.

@@ -76,7 +76,6 @@ grep -Fq '`RUN_DRIVEN_ISSUE_BATCH` is never a heartbeat tick' "${WORKSPACE_DIR}/
 for mission_stop_contract in \
   "${SKILL_DIR}/SKILL.md" \
   "${WORKSPACE_DIR}/AGENTS.md" \
-  "${WORKSPACE_DIR}/CLAUDE.md" \
   "${WORKSPACE_DIR}/SOUL.md"
 do
   grep -Fq 'emit_mission_stop_receipt.sh' "${mission_stop_contract}" \
@@ -100,6 +99,19 @@ grep -Fq 'On Path D only' <<<"${PATH_D_SECTION}" \
   || fail "post-recorder sessions_yield must be scoped to Path D"
 grep -Fq 'continue to the next reconciliation' <<<"${PATH_D_SECTION}" \
   || fail "ambiguous runtime evidence must remain job-local"
+grep -Fq 'Every appearance of a cleanup action is fresh authorization' \
+  <<<"${PATH_D_SECTION}" \
+  || fail "Path D must execute cleanup authorized by every current envelope"
+grep -Fq 'Never compare' <<<"${PATH_D_SECTION}" \
+  && grep -Fq 'cleanup actions with chat history' <<<"${PATH_D_SECTION}" \
+  || fail "Path D must forbid model-side cleanup deduplication"
+grep -Fq 'Never yield between cleanup and an' <<<"${PATH_D_SECTION}" \
+  && grep -Fq 'independent spawn grant' <<<"${PATH_D_SECTION}" \
+  || fail "Path D cleanup must not suppress an independent spawn grant"
+if grep -Fq 'A cleanup tick never contains a spawn grant' \
+    "${SKILL_DIR}/SKILL.md" "${SKILL_DIR}/references/trigger_command.md"; then
+  fail "obsolete global cleanup barrier remains in the active contract"
+fi
 grep -Fq 'MUST NOT call' <<<"${PATH_E_SECTION}" \
   && grep -Fq '`sessions_yield` anywhere in this turn' <<<"${PATH_E_SECTION}" \
   || fail "Path E must absolutely forbid sessions_yield"
@@ -141,7 +153,6 @@ do
     "${SKILL_DIR}/SKILL.md" \
     "${SKILL_DIR}/references" \
     "${SKILL_DIR}/scripts/dispatch_prepare_tick.sh" \
-    "${WORKSPACE_DIR}/CLAUDE.md" \
     "${WORKSPACE_DIR}/SOUL.md" \
     "${WORKSPACE_DIR}/AGENTS.md" \
     "${WORKSPACE_DIR}/docs/REQ_EXECUTOR_USAGE.md"; then

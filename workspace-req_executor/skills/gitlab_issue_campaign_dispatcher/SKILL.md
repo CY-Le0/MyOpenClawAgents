@@ -1,6 +1,6 @@
 ---
 name: gitlab_issue_campaign_dispatcher
-description: "[SKILL_VERSION=2026-08-26.1] Run GitLab issue campaigns for req_executor as a thin LLM orchestrator over fixed shell wrappers. Supports scheduled campaigns, child callbacks, durable dispatcher-driven batches including discrete IID lists, explicit automatic merge intent, Issue-declared base-branch inheritance with explicit-request override, repository-wide /mission-stop interruption, same-project dependency DAG v2 plans with immutable predecessor artifacts, fan-out, multi-level and bounded multi-input aggregation, executor batch ticks, runtime /slot, /repo-slot, and /timeout-executor control, and the RUN_SINGLE_ISSUE compatibility shim. Every DAG v2 Issue owns a content-addressed branch and MR; persisted legacy shared-pair states remain recoverable but are not created for new DAG plans. The executor owns GitLab discovery, dependency planning and deferral, transitive reduction, deterministic aggregation, crash-safe claim fencing, project handoffs, exact-SHA MR verification, and per-Issue callback outbox delivery. A server-verified automatic merge ends at finish for ordinary work, while DAG v2 and legacy shared dependency work reject automatic merge and stop at pr. The persisted acpx value also drives future dispatcher-side outer timeouts without modifying the independent OpenClaw global timeout. The LLM only performs serial runtime session enumeration/spawn calls and feeds their strict results back to wrappers; it never queries GitLab, expands batch IIDs, or edits scheduler state."
+description: "[SKILL_VERSION=2026-08-26.2] Run GitLab issue campaigns for req_executor as a thin LLM orchestrator over fixed shell wrappers. Supports scheduled campaigns, child callbacks, durable dispatcher-driven batches including discrete IID lists, explicit automatic merge intent, Issue-declared base-branch inheritance with explicit-request override, repository-wide /mission-stop interruption, same-project dependency DAG v2 plans with immutable predecessor artifacts, fan-out, multi-level and bounded multi-input aggregation, executor batch ticks, runtime /slot, /repo-slot, and /timeout-executor control, and the RUN_SINGLE_ISSUE compatibility shim. Every DAG v2 Issue owns a content-addressed branch and MR; persisted legacy shared-pair states remain recoverable but are not created for new DAG plans. The executor owns GitLab discovery, dependency planning and deferral, transitive reduction, deterministic aggregation, crash-safe claim fencing, project handoffs, exact-SHA MR verification, and per-Issue callback outbox delivery. A server-verified automatic merge ends at finish for ordinary work, while DAG v2 and legacy shared dependency work reject automatic merge and stop at pr. The persisted acpx value also drives future dispatcher-side outer timeouts without modifying the independent OpenClaw global timeout. The LLM only performs serial runtime session enumeration/spawn calls and feeds their strict results back to wrappers; it never queries GitLab, expands batch IIDs, or edits scheduler state."
 allowed-tools: Bash, Read, sessions_history, sessions_spawn, sessions_yield, subagents
 ---
 
@@ -412,8 +412,8 @@ Pass the complete I1 trigger verbatim to the fixed intake wrapper:
    <verbatim RUN_DRIVEN_ISSUE_BATCH trigger>
    TRIGGER_EOF
 2. Process runtime actions without inheriting any Path D termination rule:
-   - process cleanup_actions using only Path D step 2's ordered best-effort
-     kill loop, without its sessions_yield/END branch;
+   - process cleanup_actions using Path D step 2's ordered best-effort kill
+     loop, including the no-history-deduplication rule;
    - process reconcile_actions using Path D step 3;
    - process spawn_grants using Path D step 4 and finish the recorder call.
    Do not execute any part of Path D step 5. Path C MUST NOT call
@@ -511,10 +511,12 @@ input only and is rejected by req_dispatcher as a public receipt.
      require action.action == "kill"
      try: subagents kill --target action.target
      except: pass
-   if envelope.cleanup_actions is non-empty:
-     call sessions_yield once and END THIS TURN
-     # The kill completion or the next heartbeat owns any remaining recovery.
-     # A cleanup tick never contains a spawn grant.
+   Every appearance of a cleanup action is fresh authorization from the current
+   wrapper envelope. Execute it even when the same target appeared in an older
+   turn or a previous kill returned success, done, or not found. Never compare
+   cleanup actions with chat history, call one "duplicate", or skip it. After
+   all cleanup attempts, continue to steps 3 and 4: cleanup is job-scoped and
+   never suppresses an independent reconciliation action or spawn grant.
 3. for each action in envelope.reconcile_actions (STRICT ARRAY ORDER):
      require action.action == "reconcile_emitted_spawn"
      call `subagents list` once and match the exact action.child_label
@@ -547,10 +549,12 @@ input only and is rejected by req_dispatcher as a public receipt.
      dispatch_record_spawn.sh. The recorder is the mandatory next tool call
      after sessions_spawn; a runtime note about waiting for auto-announcement
      never authorizes an early sessions_yield.
-5. On Path D only, finish that recorder call before requesting another tick.
-   If it recorded a successful spawn, call sessions_yield once and END THIS
-   TURN so the native completion event becomes the next input. Otherwise print
-   envelope.chat_summary and EXIT.
+5. On Path D only, finish every cleanup, reconciliation, spawn, and recorder
+   action before yielding. If the envelope contained any cleanup action or the
+   recorder recorded a successful spawn, call sessions_yield exactly once and
+   END THIS TURN so native completion events become later inputs. Otherwise
+   print envelope.chat_summary and EXIT. Never yield between cleanup and an
+   independent spawn grant.
 ```
 
 For a successful spawn, the result JSON contains exactly
@@ -593,6 +597,12 @@ later tick may allocate the next claim generation. If the child is found, the
 wrapper restores that exact generation and the later tick must not spawn it
 again. `should_spawn=false` and claim-0 skips are handled entirely inside the
 tick wrapper and therefore never authorize a runtime call.
+
+Post-acpx cleanup is likewise job-local. The tick carries every exact cleanup
+target through its final envelope while continuing reservation and top-up for
+other repositories. A stale or runtime-missing child may therefore coexist
+with one independent `spawn_grants[]` item. Cleanup is always processed first,
+but neither its presence nor a repeated target is a global scheduling barrier.
 
 Natural-language operator questions are never a substitute for Path D. Do not
 read `payload_path` from a durable launch action and manually call

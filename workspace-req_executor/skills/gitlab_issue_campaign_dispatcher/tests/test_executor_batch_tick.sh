@@ -312,8 +312,11 @@ esac
 
 write_fake bind_driven_claim.sh '
 printf "bind:%s:%s:%s\n" "${JOB_ID}" "${CLAIM_GENERATION}" "${CLAIM_TOKEN}" >>"${ORDER_LOG}"
+iid=42
+[ "${JOB_ID}" != "B:snapshot-0" ] || iid=45
 jq -cn --arg job_id "${JOB_ID}" --argjson generation "${CLAIM_GENERATION}" \
-  "{status:\"bound\",iid:42,job_id:\$job_id,claim_generation:\$generation}"
+  --argjson iid "${iid}" \
+  "{status:\"bound\",iid:\$iid,job_id:\$job_id,claim_generation:\$generation}"
 '
 
 write_fake dispatch_record_spawn.sh '
@@ -561,6 +564,7 @@ chmod a-x "${FAKE_BIN}"/*.sh
 
 printf '%s' 'secret-free spawn bootstrap for issue 42' >"${TEST_ROOT}/payload-42.txt"
 printf '%s' 'secret-free spawn bootstrap for issue 44' >"${TEST_ROOT}/payload-44.txt"
+printf '%s' 'secret-free spawn bootstrap for issue number 45' >"${TEST_ROOT}/payload-45.txt"
 
 run_tick() {
   : >"${ORDER_LOG}"
@@ -1427,6 +1431,19 @@ archive_launch_actions cross_project_order
 cat >"${FAKE_BIN}/reserve_driven_batch_items.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${CLEANUP_WITH_GRANT_TEST:-0}" = 1 ]; then
+  printf "%s\n" reserve-cleanup-independent >>"${ORDER_LOG}"
+  jq -cn '{
+    status:"ready",
+    grants:[{
+      job_id:"B:snapshot-0",batch_id:"B",snapshot_index:0,
+      project:"other/repo",iid:45,branch:null,entry_mode:"auto",
+      force_rerun_pr:false
+    }],
+    active_count:2,available_slots:8
+  }'
+  exit 0
+fi
 printf "%s\n" reserve-recovery-idle >>"${ORDER_LOG}"
 jq -cn '{status:"idle",grants:[],active_count:1,available_slots:2}'
 EOF
@@ -1434,6 +1451,34 @@ cat >"${FAKE_BIN}/dispatch_driven_topup.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 request="$(cat)"
+if [ "${CLEANUP_WITH_GRANT_TEST:-0}" = 1 ]; then
+  jobs="$(jq -r '.grants | map(.job_id) | join(",")' <<<"${request}")"
+  printf "topup:%s\n" "${jobs}" >>"${ORDER_LOG}"
+  case "${jobs}" in
+    A:snapshot-0)
+      jq -cn '{
+        status:"waiting_for_callbacks",dispatch_entries:[],
+        pending_iids:[42],skipped_entries:[]
+      }'
+      ;;
+    B:snapshot-0)
+      jq -cn --arg root "${TEST_ROOT}" '{
+        status:"ready",
+        dispatch_entries:[{
+          iid:45,execution_id:1,child_label:"#45-att-001",
+          payload_path:($root + "/payload-45.txt"),
+          expected_task_sha256:"0000000000000000000000000000000000000000000000000000000000000045",
+          expected_task_bytes:45,
+          job_id:"B:snapshot-0",batch_id:"B",snapshot_index:0,
+          memberships_source:"scheduler_active_job"
+        }],
+        skipped_entries:[]
+      }'
+      ;;
+    *) exit 98 ;;
+  esac
+  exit 0
+fi
 printf "topup-recovery:%s\n" \
   "$(jq -r '.grants | map(.job_id) | join(",")' <<<"${request}")" \
   >>"${ORDER_LOG}"
@@ -1847,16 +1892,22 @@ mkdir -p "${MARKER_LOG_DIR}"
 cat >"${MARKER_LOG_DIR}/acpx_terminal.json" <<'EOF'
 {"version":1,"iid":42,"execution_id":4,"exit_code":0,"completed_at_epoch":100}
 EOF
+mkdir -p "${SCHEDULER_ROOT}/batches/B"
+cat >"${SCHEDULER_ROOT}/batches/B/request.json" <<'EOF'
+{"version":1,"batch_id":"B","project":"other/repo","dispatcher_callback_target":"agent:req_dispatcher:main"}
+EOF
 post_acpx_output="$(
   NOW_EPOCH=2000 EXECUTOR_POST_ACPX_GRACE_SECONDS=900 \
-    SERIAL_GATE_RESERVE_SENTINEL=1 run_tick
+    CLEANUP_WITH_GRANT_TEST=1 run_tick
 )" || fail "post-acpx watchdog tick failed"
 if grep -q '^shared-mr-recovery:' "${ORDER_LOG}"; then
   fail "ordinary post-acpx watchdog invoked shared MR-only recovery"
 fi
 jq -e '
-  .status == "cleanup_required"
-  and .spawn_grants == []
+  .status == "ready"
+  and [.spawn_grants[] | {job_id,project,iid}] == [{
+    job_id:"B:snapshot-0",project:"other/repo",iid:45
+  }]
   and .reconcile_actions == []
   and (.cleanup_actions | length) == 1
   and .cleanup_actions[0].action == "kill"
@@ -1867,9 +1918,24 @@ jq -e '
   and ([.operation_results[] | select(
     .operation == "post_acpx_watchdog"
     and .job_id == "A:snapshot-0" and .status == "kill_required")] | length) == 1
+  and ([.operation_results[] | select(
+    .operation == "reservation" and .status == "ready"
+    and .grant_count == 1 and .available_slots == 8)] | length) == 1
+  and ([.operation_results[] | select(
+    .operation == "preparing" and .job_id == "B:snapshot-0"
+    and .status == "ready")] | length) == 1
   and (tostring | contains("post-acpx-private-claim") | not)
 ' <<<"${post_acpx_output}" >/dev/null \
-  || fail "post-acpx marker did not return one exact cleanup action"
+  || fail "post-acpx cleanup blocked an independent repository grant"
+grep -qx 'reserve-cleanup-independent' "${ORDER_LOG}" \
+  || fail "post-acpx cleanup did not continue into independent reservation"
+grep -qx 'topup:B:snapshot-0' "${ORDER_LOG}" \
+  || fail "post-acpx cleanup did not continue into independent top-up"
+grep -qx 'record-order:B:snapshot-0' "${ORDER_LOG}" \
+  || fail "post-acpx cleanup did not prepare the independent grant"
+grep -qx 'bind:B:snapshot-0:1:private-B:snapshot-0' "${ORDER_LOG}" \
+  || fail "post-acpx cleanup did not bind the independent grant"
+archive_launch_actions cleanup_with_independent_grant
 
 # A shared-branch wrapper can die after its exact push checkpoint but before
 # create_mr.sh persists mr_result.json. The heartbeat must run only the fixed

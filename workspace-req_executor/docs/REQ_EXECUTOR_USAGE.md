@@ -195,6 +195,11 @@ RUN_EXECUTOR_BATCH_TICK
 
 建议每分钟在 executor main session 唤醒一次。tick 会先对账 durable terminal counts，再同时检查运行任务的 `${LOG_DIR}/worker_result.json` 与最后发布的私有 `${LOG_DIR}/attempt_finalized.json`。只有 marker 的 Issue、execution、工作分支、业务 commit 和 `worker_result` SHA-256 全部匹配，结果才可消费；归档/状态尚未收尾时不会提前 Phase 6 或回收 child。若进程在推送日志子提交后崩溃，当前 claim 下的恢复路径只会在严格证明 `B -> L` 为该 execution 的直接 log-only 子提交后修复 `work_branch_sha` 并补齐 marker。若 OpenClaw 在长工具调用返回后没有调度外层模型的最终回复，tick 会在当前 claim fence 下直接完成 Phase 6，并通过 `cleanup_actions` 回收仍占用 slot 的 child。若 child 已结束但 native completion announce 因 gateway 重启而丢失，tick 会按 scheduler 已持久化的 session key 与 label 检查 OpenClaw 全局 session registry；只有明确 terminal 的唯一匹配项才进入现有认证 ingester，active、缺失或 registry 暂不可用都不改变 Issue 状态。该路径不依赖只对当前 requester session 可见的 `subagents list`。随后扫描项目 durable intent、导入 terminal handoff、投递 callback outbox，并恢复未完成的 post-spawn coordinator。`run_acpx_attempt.sh` 会在 acpx 结束时先写 `${LOG_DIR}/acpx_terminal.json`；若完整结果在默认 2400 秒宽限期后仍未出现，tick 仅回收身份完全匹配的 child。之后 tick 用 scheduler active job 与未完成 launch coordinator 构造保护集，在项目锁内清除不受保护且没有任何运行标识的旧 placeholder。项目预检发现 running Issue 已有 `pr`、`finish` 或已关闭时，tick 会立即按当前 claim fence 重新核验 GitLab 并生成 `skipped` handoff，不再等待运行租约；超过运行租约且确已越过项目 ACPX 截止时间的丢回调任务仍由 timeout 路径兜底。最后才按严格 round-robin 补满空槽。单次 agent 级 topup 事务最多处理 256 个候选和 32 轮 skip 补位，具有 90 秒阶段 deadline，单个项目 wrapper 另有 75 秒墙钟上限；达到任一上限后立即释放锁，未处理的 reserved job 留到下一 tick。进程重启或聊天 turn 中断后，下一次 tick 从 durable state 继续。完成批次、已确认 outbox 和完成的 launch action 会退出热索引并保留在按 ID 可定位的冷记录中，周期成本只随活动工作量增长。
 
+当前 envelope 中的每个 cleanup target 都是一次新的精确授权，即使同一 target
+曾在旧 turn 出现也必须再次执行，不能依据聊天历史自行去重。cleanup 仅隔离对应
+job；tick 会继续为无关仓库 reservation/top-up，并可在同一 envelope 同时返回
+`cleanup_actions[]` 与一个独立的 `spawn_grants[]` 项。
+
 整个 topup/skip-finalize 事务由 agent 级 nonblocking tick 锁串行化；重叠唤醒立即返回 `idle`，不会使用旧的 pending 快照终结刚创建的新任务。
 锁内所有子进程、scheduler 子锁和 launch-coordinator 双锁都只使用阶段剩余时间；超时后保留 durable
 reserved 状态并由下一 tick 恢复。旧版迁移产生的 `legacy_running` 没有 secret claim token，遇到依赖
