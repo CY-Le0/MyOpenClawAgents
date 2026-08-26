@@ -34,6 +34,7 @@ ${REPO_PATH}/
     _dispatcher/
       campaign_state.json
       campaign.lock
+      log_commit_dates/
       log/
       locks/repo.lock
     issues/
@@ -70,6 +71,11 @@ ${REPO_PATH}/
 | `LOG_DIR` | `${WORKTREE_DIR}/${ISSUE_LOG_REL}` |
 
 `clone_or_pull.sh` appends `/.req_executor/` and `logs/` to `${REPO_PATH}/.git/info/exclude`. When a business change exists, `stage_and_guard.sh` force-adds `${OUTPUT_DIR}` and the complete staging-time `${LOG_DIR}` into the same Issue-branch commit; log-only runs still return `NO_CHANGES` for business-change classification. After terminal `worker_result.json` persistence, `archive_execution_logs.sh` appends the complete directory as the one log-only child on the same `${WORK_BRANCH}`. For a single-Issue branch, business `commit_sha` remains separate from the exact remote `work_branch_sha`; private hash-bound `attempt_finalized.json` is published only after both are persisted. It never creates another remote branch. Unrelated `logs/` paths remain local.
+
+The first archive attempt for each parent/tree pair records the server UTC
+commit time under private `${WORK_ROOT}/log_commit_dates/` state. Exact replay
+reuses that timestamp to preserve the commit SHA; newly appended evidence uses
+a new key and captures its own current time.
 
 Claude Code is invoked only through `scripts/run_acpx_attempt.sh`, which changes directory to `${WORKTREE_DIR}` and runs the fixed acpx command against `${LOG_DIR}/prompt.txt`.
 

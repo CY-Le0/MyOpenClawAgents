@@ -190,7 +190,13 @@ After the compact terminal result is written, `archive_execution_logs.sh`
 builds a tree from the current `HEAD` plus only the current `ISSUE_LOG_REL` and
 pushes it as a direct log-only child on the same `WORK_BRANCH`. A private Git
 index prevents staged or unstaged partial business work from entering that
-child. Ordinary log-only executions may create `issue/<iid>` from the current
+child. The first attempt for each parent/tree pair records the server's current
+UTC timestamp under private `${WORK_ROOT}/log_commit_dates/` state; exact replay
+and post-push crash recovery reuse that value so the commit SHA remains
+deterministic while GitLab sees the real execution time. Newly appended evidence
+uses a new parent/tree key and captures its own current time. A failing or
+malformed clock probe is rejected before any commit or ref update. Ordinary
+log-only executions may create `issue/<iid>` from the current
 base even when `stage_and_guard.sh` returned `NO_CHANGES`. For every
 single-Issue business execution, including DAG v2, `commit_sha`, the compact
 callback, and the private MR marker remain at the reviewed business commit

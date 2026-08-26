@@ -6,7 +6,10 @@
 # worker_result.json describes the already-pushed business commit, so it cannot
 # be embedded in that same commit (the commit hash would depend on itself).  A
 # direct child commit is the only non-circular way to keep the terminal result
-# and the rest of LOG_DIR on issue/<iid> itself.
+# and the rest of LOG_DIR on issue/<iid> itself.  The first attempt for each
+# parent/tree pair records the server's current UTC time in private persistent
+# state, and every exact replay reuses that value so the log commit stays
+# deterministic without falsifying its visible Git timestamp.
 
 set -euo pipefail
 
@@ -49,6 +52,63 @@ if [ "${VALID_WORK_BRANCH}" != true ]; then
   echo "archive_execution_logs: invalid Issue work branch" >&2
   exit 2
 fi
+
+valid_log_commit_date() {
+  [[ "$1" =~ ^[0-9]{4}-(0[1-9]|1[0-2])-([0-2][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$ ]]
+}
+
+load_or_create_log_commit_date() {
+  local base_commit_sha="$1"
+  local log_tree="$2"
+  local timestamp_root="${WORK_ROOT}/log_commit_dates"
+  local timestamp_file timestamp timestamp_tmp
+
+  if [ -L "${timestamp_root}" ] \
+      || { [ -e "${timestamp_root}" ] && [ ! -d "${timestamp_root}" ]; }; then
+    echo "archive_execution_logs: log commit date root is not a directory" >&2
+    return 1
+  fi
+  if ! mkdir -p "${timestamp_root}" \
+      || [ -L "${timestamp_root}" ] || [ ! -d "${timestamp_root}" ]; then
+    echo "archive_execution_logs: failed to prepare the log commit date root" >&2
+    return 1
+  fi
+  timestamp_file="${timestamp_root}/issue-${ISSUE_IID}-execution-${EXECUTION_ID}-${base_commit_sha}-${log_tree}.txt"
+
+  if [ -L "${timestamp_file}" ] \
+      || { [ -e "${timestamp_file}" ] && [ ! -f "${timestamp_file}" ]; }; then
+    echo "archive_execution_logs: log commit date path is not a regular file" >&2
+    return 1
+  fi
+
+  if [ -f "${timestamp_file}" ]; then
+    timestamp="$(<"${timestamp_file}")"
+  else
+    if ! timestamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)"; then
+      echo "archive_execution_logs: failed to read the server UTC time" >&2
+      return 1
+    fi
+    if ! valid_log_commit_date "${timestamp}"; then
+      echo "archive_execution_logs: server UTC time has an invalid format" >&2
+      return 1
+    fi
+    timestamp_tmp="${timestamp_file}.tmp.$$.${RANDOM}"
+    if ! (umask 077; printf '%s\n' "${timestamp}" >"${timestamp_tmp}"); then
+      echo "archive_execution_logs: failed to stage the log commit date" >&2
+      return 1
+    fi
+    if ! mv "${timestamp_tmp}" "${timestamp_file}"; then
+      echo "archive_execution_logs: failed to persist the log commit date" >&2
+      return 1
+    fi
+  fi
+
+  if ! valid_log_commit_date "${timestamp}"; then
+    echo "archive_execution_logs: persisted log commit date is invalid" >&2
+    return 1
+  fi
+  printf '%s\n' "${timestamp}"
+}
 
 cd "${WORKTREE_DIR}"
 git_network_guard_assert_repo "${WORKTREE_DIR}"
@@ -144,13 +204,16 @@ if [ "${LOG_TREE,,}" = "${BASE_TREE,,}" ]; then
   exit 0
 fi
 
+LOG_COMMIT_DATE="$(load_or_create_log_commit_date \
+  "${BASE_COMMIT_SHA}" "${LOG_TREE}")" || exit 5
+
 LOG_COMMIT_SHA="$(
   GIT_AUTHOR_NAME=req_executor \
   GIT_AUTHOR_EMAIL=req_executor@localhost \
-  GIT_AUTHOR_DATE=2000-01-01T00:00:00Z \
+  GIT_AUTHOR_DATE="${LOG_COMMIT_DATE}" \
   GIT_COMMITTER_NAME=req_executor \
   GIT_COMMITTER_EMAIL=req_executor@localhost \
-  GIT_COMMITTER_DATE=2000-01-01T00:00:00Z \
+  GIT_COMMITTER_DATE="${LOG_COMMIT_DATE}" \
     git commit-tree "${LOG_TREE}" -p "${BASE_COMMIT_SHA}" \
       -m "chore(issue-${ISSUE_IID}): 保存 execution-${EXECUTION_ID} 执行日志"
 )"
