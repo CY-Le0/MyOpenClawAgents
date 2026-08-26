@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Deliver every I1 request present at tick start once. One bad request must not
-# starve later requests; new concurrent intake is left for its targeted drain
-# or the next periodic tick.
+# Deliver every retryable I1 request present at tick start once. Terminal
+# permanent_failure rows remain inspectable but are never selected. One bad
+# request must not starve later requests; new concurrent intake is left for its
+# targeted drain or the next periodic tick.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +20,7 @@ snapshot_batch_ids() {
   exec 9>"${LOCK_FILE}"
   flock 9
   outbox_json="$(load_executor_batch_outbox_locked)"
+  outbox_json="$(quarantine_invalid_executor_acceptance_locked "${outbox_json}")"
   outbox_json="$(compact_executor_accepted_outbox_locked "${outbox_json}")"
   outbox_json="$(reconcile_executor_accepted_hot_entries_locked "${outbox_json}")"
   legacy_queue_json="$(load_legacy_executor_queue_locked)"
@@ -45,6 +47,7 @@ remaining_request_count() {
   exec 9>"${LOCK_FILE}"
   flock 9
   outbox_json="$(load_executor_batch_outbox_locked)"
+  outbox_json="$(quarantine_invalid_executor_acceptance_locked "${outbox_json}")"
   outbox_json="$(compact_executor_accepted_outbox_locked "${outbox_json}")"
   outbox_json="$(reconcile_executor_accepted_hot_entries_locked "${outbox_json}")"
   jq -r '[.requests[] | select(
@@ -103,10 +106,13 @@ jq -cn \
   ($results | map(select(.status == "accepted")) | length) as $accepted_count
   | ($results | map(select(.status == "retryable_failure")) | length)
       as $retryable_failure_count
+  | ($results | map(select(.status == "permanent_failure")) | length)
+      as $permanent_failure_count
   | ($results | map(select(.status == "waiting_for_legacy_drain")) | length)
       as $waiting_count
   | {
       status:(if $retryable_failure_count == 0
+          and $permanent_failure_count == 0
           and $waiting_count == 0
           and $remaining_count == 0
         then "drained" else "partial" end),
@@ -114,6 +120,7 @@ jq -cn \
       attempted_count:($results | length),
       accepted_count:$accepted_count,
       retryable_failure_count:$retryable_failure_count,
+      permanent_failure_count:$permanent_failure_count,
       waiting_count:$waiting_count,
       remaining_count:$remaining_count,
       results:$results

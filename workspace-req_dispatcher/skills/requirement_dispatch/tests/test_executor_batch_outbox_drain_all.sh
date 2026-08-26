@@ -81,9 +81,10 @@ if ! jq -e '
   and .snapshot_count == 3
   and .attempted_count == 3
   and .accepted_count == 2
-  and .retryable_failure_count == 1
+  and .retryable_failure_count == 0
+  and .permanent_failure_count == 1
   and .waiting_count == 0
-  and .remaining_count == 1
+  and .remaining_count == 0
   and [.results[].batch_id] == ["batch-bad","batch-good-1","batch-good-2"]
 ' <<<"${result}" >/dev/null; then
   echo "bulk drain did not report every tick-start request" >&2
@@ -93,13 +94,13 @@ fi
 if ! jq -e '
   (.requests | length) == 1
   and .requests[0].batch_id == "batch-bad"
-  and .requests[0].status == "queued"
+  and .requests[0].status == "permanent_failure"
 ' "${STATE_ROOT_PATH}/_dispatcher/executor_batch_outbox.json" >/dev/null; then
-  echo "bulk drain did not leave only the retryable request queued" >&2
+  echo "bulk drain did not leave only the terminal invalid request quarantined" >&2
   exit 1
 fi
 
-# A one-item tick keeps the pre-existing compact response schema.
+# A later tick has no deliverable request and must not invoke batch-bad again.
 single_result="$(
   STATE_ROOT="${STATE_ROOT_PATH}" \
   CALL_LOG="${CALL_LOG}" \
@@ -107,12 +108,16 @@ single_result="$(
     "${BASH}" "${SKILL_DIR}/scripts/drain_all_executor_batch_outbox.sh"
 )"
 if ! jq -e '
-  .status == "retryable_failure"
-  and .batch_id == "batch-bad"
-  and .reason == "invalid_executor_acceptance"
+  .status == "idle"
+  and .batch_id == null
+  and .queued_count == 0
 ' <<<"${single_result}" >/dev/null; then
-  echo "one-item bulk drain changed the established response schema" >&2
+  echo "later bulk drain did not ignore the permanent failure" >&2
   printf '%s\n' "${single_result}" >&2
+  exit 1
+fi
+if [ "$(paste -sd, "${CALL_LOG}")" != "batch-bad,batch-good-1,batch-good-2" ]; then
+  echo "later bulk drain retried the permanent invalid acceptance" >&2
   exit 1
 fi
 
@@ -135,6 +140,7 @@ if ! jq -e '
   and .attempted_count == 2
   and .accepted_count == 2
   and .retryable_failure_count == 0
+  and .permanent_failure_count == 0
   and .remaining_count == 0
 ' <<<"${all_good_result}" >/dev/null; then
   echo "successful bulk drain did not report an empty outbox" >&2

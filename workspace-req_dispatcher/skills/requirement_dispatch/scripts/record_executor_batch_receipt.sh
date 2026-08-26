@@ -58,7 +58,7 @@ entry_status="$(jq -r '.status' <<<"${entry_json}")"
 receipt_status=accepted
 
 case "${entry_status}" in
-  waiting_for_legacy_drain|queued)
+  waiting_for_legacy_drain|queued|permanent_failure)
     next_scheduler_status="${SCHEDULER_STATUS}"
     ;;
   received|accepted)

@@ -72,7 +72,7 @@ ${STATE_ROOT}/_dispatcher/
     "origin":{"channel":"wecom","user":"u","conversation":"c","reply_agent":"reply"},
     "payload":"RUN_DRIVEN_ISSUE_BATCH\n...",
     "request_digest":"<sha256>",
-    "status":"waiting_for_legacy_drain|queued|received|accepted",
+    "status":"waiting_for_legacy_drain|queued|permanent_failure|received|accepted",
     "attempts":1,
     "last_attempt_at":"2026-07-11T00:00:00Z",
     "last_error":null,
@@ -91,10 +91,14 @@ ${STATE_ROOT}/_dispatcher/
 
 - `waiting_for_legacy_drain`：旧 FIFO active/queue 非空；I1 尚未发送。
 - `queued`：intent 可发送；失败或 ack 不明时仍保持该状态并复用原 payload。
+- `permanent_failure`：executor 确定返回了不符合严格五字段契约的 acceptance；
+  `last_error=invalid_executor_acceptance`，周期 tick 永不再发送该 I1。迟到的认证 I3 仍可将其推进
+  到 `received`；用户也可显式 `/batch-delete` 永久移除该 hot 行。
 - `received`：严格五字段 executor receipt 已落盘，mirror/zero notification/accepted 投影可恢复。
 - `accepted`：receipt、mirror 和 zero-match intent 已完成本地提交。
 
-`waiting/queued` 的 receipt 字段与 `received_at/accepted_at` 都为 `null`；`received` 的
+`waiting/queued/permanent_failure` 的 receipt 字段与 `received_at/accepted_at` 都为 `null`；
+`permanent_failure` 还必须固定 `last_error=invalid_executor_acceptance`。`received` 的
 `matched_count,snapshot_digest,scheduler_status,received_at` 非空而 `accepted_at=null`；
 `accepted` 全部非空。
 
@@ -110,6 +114,11 @@ correlation、认证模式和 acceptance 事实完全一致时才清理热行；
 64 位小写 SHA-256；部署前 legacy intent 继续接受原可打印摘要。nonce_v1 acceptance、I3
 公开字段及 legacy single receipt 还必须在任何 mirror、ledger、冷档、通知或公开输出前拒绝
 包含原始 callback nonce 的下游内容，避免 bearer secret 被 executor 回显。
+
+部署前 `queued|waiting_for_legacy_drain + last_error=invalid_executor_acceptance` 行在 drain 持锁读取后
+原子迁移为 `permanent_failure`，避免滚动升级后的第一次 tick 再投。`/batch-delete` 只过滤这些
+hot outbox 行；不创建 private archive，只在 `ledger.jsonl` 追加不含 payload/nonce 的
+`kind=executor_batch_delete,batch_ids,deleted_at` 审计。
 
 升级后新 intent 必须含 nonce，且 `payload` 中的 `executor_agent/callback_nonce` 必须与同一行
 durable 字段精确一致。部署前已经在途、缺少 nonce 的旧 outbox 行只用于恢复，并在建 mirror 时

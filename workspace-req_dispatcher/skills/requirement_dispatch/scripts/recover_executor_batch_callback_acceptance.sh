@@ -121,7 +121,7 @@ if ! jq -e \
     and .executor_agent == $executor_agent
     and .project == $project
     and (.status == "waiting_for_legacy_drain" or .status == "queued"
-      or .status == "received")
+      or .status == "permanent_failure" or .status == "received")
   ' <<<"${entry_json}" >/dev/null; then
   recover_die "callback authentication does not match the durable I1 intent"
 fi

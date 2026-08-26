@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dispatcher recovery tick: evict stuck work, advance legacy FIFO, then drain
-# every I1 request present at tick start once.
+# every retryable I1 request present at tick start once.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

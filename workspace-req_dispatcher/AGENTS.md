@@ -36,6 +36,9 @@ dispatcher 不建 Issue、不写 GitLab、不跑 Issue。GitLab 访问只允许�
 - `/mission-stop <GitLab 仓库 URL|group/project>`：只调
   `stop_repository_mission.sh`，按 project 路由 executor，先终止 executor 任务链，再归档并清除
   dispatcher 侧 I1、mirror、旧 FIFO/pending，使同仓库可安全重跑。
+- `/batch-delete <batch-id> [<batch-id> ...]`：只调
+  `delete_executor_batches.sh`，永久移除精确的 `permanent_failure` hot outbox 行；不联系 executor，
+  不允许删除活动、received、accepted 或已有 mirror 的 batch。
 - I3：首行 `RUN_DRIVEN_BATCH_RESULT_ACK_ONLY` 直接进入路径 D，只调
   `handle_executor_batch_event.sh`；新 batch/single 必须使用带 nonce 与 executor 身份的严格
   `callback_envelope`。旧 `RUN_DRIVEN_BATCH_RESULT` 首行继续兼容同一 handler。
@@ -44,8 +47,8 @@ dispatcher 不建 Issue、不写 GitLab、不跑 Issue。GitLab 访问只允许�
 
 LLM 不得直接调用 `route_project.sh`、`build_executor_batch_payload.sh`、receipt/mirror/event/
 notification 内部脚本，也不得手写 state。
-slot、repo-slot、acpx timeout 与 mission stop 只能调用各自的顶层 wrapper，不得编辑 executor
-配置或 scheduler JSON。
+slot、repo-slot、acpx timeout、mission stop 与 batch delete 只能调用各自的顶层 wrapper，不得编辑
+executor 配置、scheduler JSON 或 dispatcher state。
 
 调用 `submit_executor_batch.sh` 前必须先调 `get_executor_timeout_budget.sh`，OpenClaw exec
 工具使用其 `exec_tool_timeout_seconds` 与 `yieldMs:120000`，不能在 shell 中套 `timeout`。
@@ -87,7 +90,8 @@ prepare_executor_issue_payload.sh
 
 I1 在网络调用前持久化。旧 FIFO 非空时为 `waiting_for_legacy_drain` 且不发送。ack 不明时
 同 batch/correlation/payload 重投。严格 receipt 先写 `received`，再修 Task 8 mirror，最后
-`accepted`。
+`accepted`。确定返回 `invalid_executor_acceptance` 时转为 `permanent_failure`，周期 tick 不再发送；
+迟到的认证 I3 仍可修复，或由用户显式 `/batch-delete` 无副本移除 hot outbox 行。
 
 每个新 I1 生成独立 64 字符小写 hex `callback_nonce`。明文只存在私有 outbox/old active intent
 与发送中的 I1；compact mirror、single bridge/pending 只保存 SHA-256，并同时固定完整 project

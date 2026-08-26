@@ -171,8 +171,8 @@ load_executor_batch_outbox_locked() {
         else true end)
         and (.request_digest | type == "string" and test("^[0-9a-f]{64}$"))
         and (.status == "waiting_for_legacy_drain"
-          or .status == "queued" or .status == "received"
-          or .status == "accepted")
+          or .status == "queued" or .status == "permanent_failure"
+          or .status == "received" or .status == "accepted")
         and (.attempts | type == "number" and . == floor and . >= 0)
         and (.last_attempt_at | nullable_printable)
         and (.last_error | nullable_printable)
@@ -201,6 +201,13 @@ load_executor_batch_outbox_locked() {
           and .scheduler_status != null
           and .received_at != null
           and .accepted_at == null
+        elif .status == "permanent_failure" then
+          .last_error == "invalid_executor_acceptance"
+          and .matched_count == null
+          and .snapshot_digest == null
+          and .scheduler_status == null
+          and .received_at == null
+          and .accepted_at == null
         else
           .matched_count == null
           and .snapshot_digest == null
@@ -216,6 +223,27 @@ load_executor_batch_outbox_locked() {
     end
   ' "${EXECUTOR_BATCH_OUTBOX_FILE}" 2>/dev/null \
     || executor_batch_outbox_die "${EXECUTOR_BATCH_OUTBOX_FILE} is invalid" 3
+}
+
+quarantine_invalid_executor_acceptance_locked() {
+  local outbox_json="$1"
+  local next_outbox
+
+  # Before permanent_failure existed, malformed executor acceptances were
+  # persisted as queued + last_error=invalid_executor_acceptance. Promote
+  # those rows in place so the first post-upgrade tick cannot send them again.
+  next_outbox="$(jq -c '
+    .requests |= map(
+      if (.status == "queued" or .status == "waiting_for_legacy_drain")
+        and .last_error == "invalid_executor_acceptance"
+      then .status = "permanent_failure"
+      else . end
+    )
+  ' <<<"${outbox_json}")"
+  if [ "$(jq -cS . <<<"${next_outbox}")" != "$(jq -cS . <<<"${outbox_json}")" ]; then
+    publish_executor_batch_outbox_locked "${next_outbox}"
+  fi
+  printf '%s' "${next_outbox}"
 }
 
 publish_executor_batch_outbox_locked() {

@@ -30,6 +30,8 @@ executor 物理调度状态。
   OpenClaw 全局 timeout，旧 FIFO active/pending 保留创建时预算。
 - 仓库中断：`/mission-stop <GitLab 仓库 URL|group/project>` 只调
   `stop_repository_mission.sh`；由 wrapper 路由 executor、归档并清理该仓库的完整任务链。
+- 终态 batch 删除：`/batch-delete <batch-id> [<batch-id> ...]` 只调
+  `delete_executor_batches.sh`；仅移除 `permanent_failure` hot outbox 行，不停止 executor 工作。
 
 git_issuer 与 req_executor 是独立 agent，不是本 agent 的匿名子代理。
 
@@ -50,6 +52,7 @@ git_issuer 与 req_executor 是独立 agent，不是本 agent 的匿名子代理
 6. 新 I1 必须先落盘再发送。旧 FIFO active/queue 非空时状态为
    `waiting_for_legacy_drain`，I1 调用次数为零。
 7. 网络失败、ack 丢失或崩溃只重投同一 durable intent；不得生成新 batch 冒充恢复。
+   确定的 `invalid_executor_acceptance` 转为 `permanent_failure`，周期 tick 不得重投。
 8. receipt 的 `executor_agent,matched_count,snapshot_digest` 冲突必须 fail closed；
    `scheduler_status` 只向前演进。
 9. 每个 I3 先 durable apply，再通知。accepted/duplicate 都返回同 event_id，并都尝试
@@ -63,6 +66,8 @@ git_issuer 与 req_executor 是独立 agent，不是本 agent 的匿名子代理
     attempt 及旧 FIFO active/pending 继续使用启动或创建时的固定值。
 14. `/mission-stop` 只中断明确仓库；必须先取得 executor 成功回执，再清 dispatcher
     durable intent/legacy chain，保留私有 archive 与 append-only 审计，之后才能重跑。
+15. `/batch-delete` 只永久删除用户精确列出的 `permanent_failure` outbox 行；活动、received、
+    accepted 或已有 mirror 的 batch 必须拒绝，不能把 batch-level 清理扩大为 project 清理。
 
 ## No-Fallback（HARD）
 
@@ -72,6 +77,7 @@ git_issuer 与 req_executor 是独立 agent，不是本 agent 的匿名子代理
   `timeout` 截断。进入后台后只 poll 原 process；若被杀或结果
   不明，停止并等 tick 恢复同一 outbox，绝不再次提交原 MESSAGE 生成新 batch。
 - `waiting_for_legacy_drain` 与 `retryable_failure` 是 durable 正常分支，不是生成新 ID 的理由。
+- `permanent_failure` 不再触网；只能等认证回执修复或走显式 `/batch-delete`。
 - 只认精确 JSON 字段集合；不从 raw output 猜 acceptance/I3。
 - 新 I3 只认严格 callback envelope，并在落账前核对 nonce 摘要、完整 project 与 executor；纯
   八字段 I3 只兼容明确标记的部署前 legacy mirror。

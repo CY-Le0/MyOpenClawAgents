@@ -102,6 +102,25 @@ executor 严格成功后，它归档并清除该
 project 的 durable I1、非终态 mirror、待发通知、旧 FIFO 与全部 pending；失败时不提前
 清 dispatcher 状态。用户不需要提供 batch ID，最终只读取 wrapper 的严格结果。
 
+### 永久删除终态非法 batch
+
+用户命令固定为：
+
+```text
+/batch-delete <batch-id> [<batch-id> ...]
+```
+
+首行以 `/batch-delete` 开始时调用：
+
+```bash
+MESSAGE='<完整原文>' bash scripts/delete_executor_batches.sh
+```
+
+wrapper 只删除 exact ID 对应的 `permanent_failure` hot outbox 行，不联系 executor、不归档
+payload/nonce，也不扩大到同 project 的其他 batch。queued/received/accepted、已有 mirror 或
+accepted cold archive 的 ID 必须整体拒绝，并提示活动任务走 `/mission-stop`。重复命令返回
+`deleted_count=0` 与 `not_found_batch_ids`，不追加重复审计。
+
 ### 自然语言执行
 
 `create_and_execute` 在 git_issuer 成功后必须保留用户的完整原请求，并把新返回的
@@ -272,6 +291,10 @@ MR 目标跟随最终处理基准。仅给出普通 MR 目标但没有完成后�
 由 `drain_all_executor_batch_outbox.sh` 对 tick 开始时已有的每个 intent 各发送一次。调用失败、
 ack 丢失或进程中断只增加 attempts/保留错误，后续仍使用同一
 `batch_id/correlation_id/payload`；单条失败不会阻塞本轮后续 intent，也不会在同一 tick 内反复重试。
+确定收到了不符合严格五字段契约的 public acceptance 时，行转为
+`permanent_failure,last_error=invalid_executor_acceptance`；后续 tick 不选取该行。升级前已经持久化
+为 `queued + last_error=invalid_executor_acceptance` 的行在首次 drain 时原位迁移，不能在升级窗口
+再发送一次。迟到且认证完整的 I3 仍可先把该行修为 receipt/mirror。
 
 submit 使用 `BATCH_ID` 定向 drain。若并发 tick 已把该 batch 标成 `accepted`，定向调用只从
 outbox 重建 `record_status=duplicate` 的 compact acceptance，不再调用 executor；若另一个进程
@@ -324,7 +347,12 @@ Dispatcher 顶层返回：
 {"status":"retryable_failure","batch_id":"...","correlation_id":"...","reason":"...","attempts":1}
 ```
 
-这两个状态都禁止生成新 ID。
+```json
+{"status":"permanent_failure","batch_id":"...","correlation_id":"...","reason":"invalid_executor_acceptance","attempts":1}
+```
+
+前两个非 accepted 状态禁止生成新 ID；`permanent_failure` 还禁止后续网络重投，只能由认证回执
+修复或显式 `/batch-delete` 删除。
 
 ## I2：旧 RUN_SINGLE_ISSUE 兼容
 

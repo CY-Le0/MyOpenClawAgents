@@ -8,6 +8,7 @@ SKILL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/req-dispatcher-nonce-digest.XXXXXX")"
 STATE_ROOT_PATH="${TEST_ROOT}/state"
 FAKE_OPENCLAW="${TEST_ROOT}/openclaw"
+CALL_LOG="${TEST_ROOT}/openclaw.calls"
 CALLBACK_NONCE='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 
 cat >"${FAKE_OPENCLAW}" <<'FAKE'
@@ -26,6 +27,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ "${message_file}" = /dev/stdin ] || exit 92
 message="$(cat)"
+printf '%s\n' call >>"${CALL_LOG}"
 batch_id="$(awk -F= '$1 == "batch_id" {print $2; exit}' <<<"${message}")"
 jq -nc --arg batch_id "${batch_id}" '{
   status:"success",
@@ -84,12 +86,13 @@ jq -cn \
 result="$(
   STATE_ROOT="${STATE_ROOT_PATH}" \
   OPENCLAW_BIN="${FAKE_OPENCLAW}" \
+  CALL_LOG="${CALL_LOG}" \
   EXECUTOR_AGENT_TIMEOUT_SECONDS=60 \
     "${BASH}" "${SKILL_DIR}/scripts/drain_executor_batch_outbox.sh"
 )"
 
 if ! jq -e '
-  .status == "retryable_failure"
+  .status == "permanent_failure"
   and .batch_id == "digest-contract"
   and .reason == "invalid_executor_acceptance"
 ' <<<"${result}" >/dev/null; then
@@ -101,10 +104,43 @@ fi
 if ! jq -e '
   .requests == [(.requests[0])]
   and .requests[0].batch_id == "digest-contract"
-  and .requests[0].status == "queued"
+  and .requests[0].status == "permanent_failure"
   and .requests[0].last_error == "invalid_executor_acceptance"
 ' "${STATE_ROOT_PATH}/_dispatcher/executor_batch_outbox.json" >/dev/null; then
-  echo "rejected nonce_v1 acceptance did not remain retryable in hot state" >&2
+  echo "rejected nonce_v1 acceptance did not become a terminal hot-state failure" >&2
+  exit 1
+fi
+
+targeted_repeat="$(
+  STATE_ROOT="${STATE_ROOT_PATH}" \
+  BATCH_ID="digest-contract" \
+  OPENCLAW_BIN="${FAKE_OPENCLAW}" \
+  CALL_LOG="${CALL_LOG}" \
+  EXECUTOR_AGENT_TIMEOUT_SECONDS=60 \
+    "${BASH}" "${SKILL_DIR}/scripts/drain_executor_batch_outbox.sh"
+)"
+if ! jq -e '
+  .status == "permanent_failure"
+  and .batch_id == "digest-contract"
+  and .reason == "invalid_executor_acceptance"
+' <<<"${targeted_repeat}" >/dev/null; then
+  echo "targeted drain did not preserve the terminal invalid acceptance" >&2
+  printf '%s\n' "${targeted_repeat}" >&2
+  exit 1
+fi
+
+tick_repeat="$(
+  STATE_ROOT="${STATE_ROOT_PATH}" \
+  OPENCLAW_BIN="${FAKE_OPENCLAW}" \
+  CALL_LOG="${CALL_LOG}" \
+  EXECUTOR_AGENT_TIMEOUT_SECONDS=60 \
+    "${BASH}" "${SKILL_DIR}/scripts/drain_all_executor_batch_outbox.sh"
+)"
+if ! jq -e '.status == "idle" and .queued_count == 0' \
+    <<<"${tick_repeat}" >/dev/null \
+    || [ "$(wc -l <"${CALL_LOG}" | tr -d '[:space:]')" -ne 1 ]; then
+  echo "periodic drain retried a permanent invalid executor acceptance" >&2
+  printf '%s\n' "${tick_repeat}" >&2
   exit 1
 fi
 
@@ -136,6 +172,63 @@ if ! STATE_ROOT="${STATE_ROOT_PATH}" "${BASH}" -c '
 ' _ "${SKILL_DIR}/scripts/env_paths.sh" \
   "${SKILL_DIR}/scripts/_executor_batch_outbox_lib.sh"; then
   echo "rejected direct nonce_v1 receipt left hot state unloadable" >&2
+  exit 1
+fi
+
+valid_snapshot_digest='eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+callback_envelope="$(jq -cn \
+  --arg callback_nonce "${CALLBACK_NONCE}" \
+  --arg snapshot_digest "${valid_snapshot_digest}" '{
+  batch_acceptance:{
+    status:"success",
+    batch_id:"digest-contract",
+    matched_count:1,
+    snapshot_digest:$snapshot_digest,
+    scheduler_status:"completed"
+  },
+  callback_nonce:$callback_nonce,
+  executor_agent:"req_executor",
+  worker_result_json:{
+    event_id:"digest-contract:snapshot-0:terminal-1",
+    batch_id:"digest-contract",
+    snapshot_index:0,
+    project:"group/project",
+    iid:1,
+    status:"done",
+    mr_url:null,
+    reason:null
+  }
+}')"
+callback_recovery="$(
+  STATE_ROOT="${STATE_ROOT_PATH}" \
+  CALLBACK_ENVELOPE_JSON="${callback_envelope}" \
+  OPENCLAW_BIN="${FAKE_OPENCLAW}" \
+  CALL_LOG="${CALL_LOG}" \
+  EXECUTOR_AGENT_TIMEOUT_SECONDS=60 \
+    "${BASH}" "${SKILL_DIR}/scripts/recover_executor_batch_callback_acceptance.sh"
+)"
+if ! jq -e '
+  .status == "recovered" and .batch_id == "digest-contract"
+' <<<"${callback_recovery}" >/dev/null \
+    || [ "$(wc -l <"${CALL_LOG}" | tr -d '[:space:]')" -ne 1 ]; then
+  echo "a late authenticated callback did not repair the terminal row without resubmission" >&2
+  printf '%s\n' "${callback_recovery}" >&2
+  exit 1
+fi
+recovered="$(
+  STATE_ROOT="${STATE_ROOT_PATH}" \
+  BATCH_ID="digest-contract" \
+  OPENCLAW_BIN="${TEST_ROOT}/must-not-run-openclaw" \
+    "${BASH}" "${SKILL_DIR}/scripts/drain_executor_batch_outbox.sh"
+)"
+if ! jq -e --arg digest "${valid_snapshot_digest}" '
+  .status == "accepted"
+  and .batch_id == "digest-contract"
+  and .snapshot_digest == $digest
+  and .record_status == "duplicate"
+' <<<"${recovered}" >/dev/null; then
+  echo "recovered terminal acceptance was not durable" >&2
+  printf '%s\n' "${recovered}" >&2
   exit 1
 fi
 

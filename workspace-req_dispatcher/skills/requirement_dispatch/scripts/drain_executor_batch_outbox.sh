@@ -62,10 +62,22 @@ emit_delivery_in_progress() {
   }'
 }
 
+emit_permanent_failure() {
+  local durable_entry="$1"
+  jq -cn --argjson entry "${durable_entry}" '{
+    status:"permanent_failure",
+    batch_id:$entry.batch_id,
+    correlation_id:$entry.correlation_id,
+    reason:$entry.last_error,
+    attempts:$entry.attempts
+  }'
+}
+
 now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 exec 9>"${LOCK_FILE}"
 flock 9
 outbox_json="$(load_executor_batch_outbox_locked)"
+outbox_json="$(quarantine_invalid_executor_acceptance_locked "${outbox_json}")"
 outbox_json="$(compact_executor_accepted_outbox_locked "${outbox_json}")"
 outbox_json="$(reconcile_executor_accepted_hot_entries_locked "${outbox_json}")"
 if [ -n "${TARGET_BATCH_ID}" ]; then
@@ -73,6 +85,16 @@ if [ -n "${TARGET_BATCH_ID}" ]; then
   if [ "${target_entry_json}" != null ]; then
     flock -u 9
     emit_accepted_entry "${target_entry_json}"
+    exit 0
+  fi
+  target_entry_json="$(jq -c --arg batch_id "${TARGET_BATCH_ID}" '
+    [.requests[] | select(
+      .batch_id == $batch_id and .status == "permanent_failure"
+    )][0] // null
+  ' <<<"${outbox_json}")"
+  if [ "${target_entry_json}" != null ]; then
+    flock -u 9
+    emit_permanent_failure "${target_entry_json}"
     exit 0
   fi
 fi
@@ -145,6 +167,7 @@ if ! flock -n "${batch_lock_fd}"; then
   exec {batch_lock_fd}>&-
   flock 9
   locked_outbox_json="$(load_executor_batch_outbox_locked)"
+  locked_outbox_json="$(quarantine_invalid_executor_acceptance_locked "${locked_outbox_json}")"
   locked_outbox_json="$(compact_executor_accepted_outbox_locked "${locked_outbox_json}")"
   locked_outbox_json="$(reconcile_executor_accepted_hot_entries_locked "${locked_outbox_json}")"
   locked_entry_json="$(jq -c --arg batch_id "${batch_id}" '
@@ -169,6 +192,9 @@ if ! flock -n "${batch_lock_fd}"; then
         waiting_count:1
       }'
       ;;
+    permanent_failure)
+      emit_permanent_failure "${locked_entry_json}"
+      ;;
     queued|received)
       emit_delivery_in_progress "${locked_entry_json}"
       ;;
@@ -183,6 +209,7 @@ fi
 # Recheck the migration gate after acquiring the per-batch delivery lock.
 flock 9
 outbox_json="$(load_executor_batch_outbox_locked)"
+outbox_json="$(quarantine_invalid_executor_acceptance_locked "${outbox_json}")"
 outbox_json="$(compact_executor_accepted_outbox_locked "${outbox_json}")"
 outbox_json="$(reconcile_executor_accepted_hot_entries_locked "${outbox_json}")"
 legacy_queue_json="$(load_legacy_executor_queue_locked)"
@@ -195,6 +222,16 @@ if [ "${cold_entry_json}" != null ]; then
   flock -u "${batch_lock_fd}"
   exec {batch_lock_fd}>&-
   emit_accepted_entry "${cold_entry_json}"
+  exit 0
+fi
+if [ "${current_status}" = permanent_failure ]; then
+  permanent_entry_json="$(jq -c --arg batch_id "${batch_id}" '
+    [.requests[] | select(.batch_id == $batch_id)][0]
+  ' <<<"${outbox_json}")"
+  flock -u 9
+  flock -u "${batch_lock_fd}"
+  exec {batch_lock_fd}>&-
+  emit_permanent_failure "${permanent_entry_json}"
   exit 0
 fi
 if legacy_executor_queue_is_busy "${legacy_queue_json}" >/dev/null \
@@ -339,7 +376,9 @@ if [ "${acceptance_json}" = null ]; then
   flock 9
   outbox_json="$(load_executor_batch_outbox_locked)"
   legacy_queue_json="$(load_legacy_executor_queue_locked)"
-  if legacy_executor_queue_is_busy "${legacy_queue_json}" >/dev/null; then
+  if [ "${failure_reason}" = invalid_executor_acceptance ]; then
+    retained_status=permanent_failure
+  elif legacy_executor_queue_is_busy "${legacy_queue_json}" >/dev/null; then
     retained_status=waiting_for_legacy_drain
   else
     retained_status=queued
@@ -364,15 +403,24 @@ if [ "${acceptance_json}" = null ]; then
     )
   ' <<<"${outbox_json}")"
   publish_executor_batch_outbox_locked "${next_outbox}"
+  retained_entry_json="$(jq -c --arg batch_id "${batch_id}" '
+    [.requests[] | select(.batch_id == $batch_id)][0] // null
+  ' <<<"${next_outbox}")"
   flock -u 9
   flock -u "${batch_lock_fd}"
   exec {batch_lock_fd}>&-
+  if [ "$(jq -r '.status // ""' <<<"${retained_entry_json}")" = permanent_failure ]; then
+    result_status=permanent_failure
+  else
+    result_status=retryable_failure
+  fi
   jq -cn \
+    --arg status "${result_status}" \
     --arg batch_id "${batch_id}" \
     --arg correlation_id "${correlation_id}" \
     --arg reason "${failure_reason}" \
     --argjson attempts "${attempts}" '{
-      status:"retryable_failure",
+      status:$status,
       batch_id:$batch_id,
       correlation_id:$correlation_id,
       reason:$reason,

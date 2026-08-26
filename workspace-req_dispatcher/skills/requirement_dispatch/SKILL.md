@@ -1,6 +1,6 @@
 ---
 name: requirement_dispatch
-description: "[SKILL_VERSION=2026-08-25.1] 在 104 侧把按 origin 三元组哈希隔离 session 的智伴需求及 WebUI 需求路由到固定的建单、受驱动批次执行、仓库级 /mission-stop 中断、运行时 /slot 并行仓库数、/repo-slot 每仓库 Issue 并发数与 /timeout-executor 控制、恢复 tick 或结果回调 wrapper。执行请求支持单 IID、离散 IID 列表、IID 闭区间、OPEN 未完成 Issue、OPEN 指定标签 Issue，以及用户明确要求的完成后自动合并；未显式指定分支时保留空值供 executor 按 Issue 元数据解析。dispatcher 从 executor scheduler state 派生后续外层 timeout，只在显式数字 project ID 定位时读取一次项目身份，不查询 GitLab Issue、不展开 IID 快照、不手写调度状态。"
+description: "[SKILL_VERSION=2026-08-26.1] 在 104 侧把按 origin 三元组哈希隔离 session 的智伴需求及 WebUI 需求路由到固定的建单、受驱动批次执行、仓库级 /mission-stop 中断、终态非法 acceptance 的 /batch-delete 精确清理、运行时 /slot 并行仓库数、/repo-slot 每仓库 Issue 并发数与 /timeout-executor 控制、恢复 tick 或结果回调 wrapper。执行请求支持单 IID、离散 IID 列表、IID 闭区间、OPEN 未完成 Issue、OPEN 指定标签 Issue，以及用户明确要求的完成后自动合并；未显式指定分支时保留空值供 executor 按 Issue 元数据解析。dispatcher 从 executor scheduler state 派生后续外层 timeout，只在显式数字 project ID 定位时读取一次项目身份，不查询 GitLab Issue、不展开 IID 快照、不手写调度状态。"
 allowed-tools: Bash, Read
 ---
 
@@ -29,6 +29,8 @@ wrapper，并读取严格 JSON 分支；所有解析、路由、ID、持久状�
   `RUN_DRIVEN_BATCH_RESULT` transport，或仅供明确 `legacy_pre_upgrade` mirror 使用的纯 I3，
   都只能调用 `handle_executor_batch_event.sh`，并把其唯一 stdout JSON 原样作为 ack。
 - `DISPATCHER_CALLBACK_TARGET` 为空时必须拒绝，不能分配 batch、落 intent 或触达 executor。
+- 只有显式 `/batch-delete` 可以调用 `delete_executor_batches.sh` 精确移除
+  `permanent_failure` outbox 行；其他路径不得手改或删除 state。
 - 下游或本地脚本非零时按 No-Fallback 停止；不得内联重写脚本逻辑或手改 state。
 
 ## 路径判定
@@ -48,7 +50,8 @@ wrapper，并读取严格 JSON 分支；所有解析、路由、ID、持久状�
 8. 首行以 `/repo-slot` 开始：路径 F；由固定 wrapper 校验完整消息。
 9. 首行以 `/timeout-executor` 开始：路径 G；由固定 wrapper 校验完整消息。
 10. 首行以 `/mission-stop` 开始：路径 H；由固定 wrapper 校验完整消息。
-11. 其余自然语言需求：路径 A。
+11. 首行以 `/batch-delete` 开始：路径 I；由固定 wrapper 校验完整消息。
+12. 其余自然语言需求：路径 A。
 
 禁止把任一 `RUN_DRIVEN_BATCH_RESULT*` callback marker 当自然语言或 I2，也禁止在一个回调
 turn 中自行执行多个分支。
@@ -122,6 +125,21 @@ wrapper 规范化完整 project、使用 `route_project.sh` 选择 executor，�
 全局锁内归档并移除该 project 的 durable I1、把非终态 compact mirror 标为 failed、清除旧
 FIFO active/queue 与该仓库的全部 pending。最终只按 wrapper 的严格 JSON 回复；不得要求用户提供
 batch ID，不得自行读取或改写 scheduler/outbox，也不得在 executor 失败时先清本地状态。
+
+## 路径 I：永久删除终态非法 batch
+
+收到 `/batch-delete <batch-id> [<batch-id> ...]` 时，只调用：
+
+```bash
+cd "<SKILL_DIR 绝对路径>" && \
+MESSAGE="<完整原文>" bash scripts/delete_executor_batches.sh
+```
+
+wrapper 只在 dispatcher 全局锁内精确删除 `status=permanent_failure` 的 hot outbox 行；它不联系
+executor、不停止任务、不删除 accepted cold archive，也不接受仍为 queued/received/accepted 或
+已存在 mirror 的 batch。活动或已受理任务必须走 `/mission-stop`。删除不保留 payload/nonce
+副本，只向 append-only ledger 写 batch ID 与删除时间。重复删除幂等返回
+`not_found_batch_ids`；不得为找不到的 ID 猜测 project 或扩大删除范围。
 
 ## 路径 A：需求接入
 
@@ -249,6 +267,8 @@ prepare_executor_issue_payload.sh
 - `status=failed`：入口或 route 被拒绝；读取 `reason`，通知或回复后停止。
 - `status=waiting_for_legacy_drain`：旧 FIFO 的 active/queue 非空；intent 已持久化，未发送 I1。
 - `status=retryable_failure`：调用失败或 ack 不明确；intent 仍在 outbox，等待 tick 同 ID 重投。
+- `status=permanent_failure,reason=invalid_executor_acceptance`：executor 回了确定但不符合严格五字段
+  契约的对象；intent 留在 outbox 供迟到认证回执修复或显式 `/batch-delete`，tick 不再触网。
 - `status=accepted`：严格含
   `batch_id,correlation_id,matched_count,snapshot_digest,scheduler_status`；mirror 已可接 I3。
 
@@ -302,7 +322,7 @@ stdout 固定为 `status=tick`，并含
 
 当本轮 outbox 只有零或一条可投递项时，`batch_outbox` 保持既有 compact 响应；有多条时返回
 `status=drained|partial` 的汇总，包含 `snapshot_count,attempted_count,accepted_count,
-retryable_failure_count,waiting_count,remaining_count,results`。`results` 按 durable 顺序列出每条
+retryable_failure_count,permanent_failure_count,waiting_count,remaining_count,results`。`results` 按 durable 顺序列出每条
 compact 结果；每条在本轮最多尝试一次，避免失败项形成队首饥饿。
 
 ## 路径 D：I3 固定 handler
@@ -375,6 +395,8 @@ receipt 先落 `executor_batch_outbox.json` 的 `received` 状态，再生成 mi
 - receipt 后崩溃：tick 不再触网，直接修 mirror；
 - ack 丢失且 receipt 未落：同 batch I1 重投；
 - mirror 已落但 accepted 未落：相同 receipt 幂等修复；
+- 确定返回了非法五字段 acceptance：转 `permanent_failure`，周期 tick 不再发送 I1；若随后收到
+  nonce/project/executor 全部匹配的认证 I3，仍可先补 receipt/mirror 后恢复；
 - 带 `batch_acceptance` 的认证 I3 早到 mirror 之前：先补 receipt/mirror，再以同一调用 accepted；
   滚动升级中的旧三字段认证 I3 仍返回 unknown，待 mirror 修复后以同 event 重投。
 
@@ -392,10 +414,11 @@ OpenClaw 每个 Bash exec 都是新 shell。每次调用都必须在同一 exec 
 - wrapper 非零：读取错误、分类、停止；不手改 JSON，不换临时命令重做。
 - `submit_executor_batch.sh` 的 exec/process 未得到确定终态时，不查看私有 outbox、不另加 shell
   timeout、不再次提交原 MESSAGE；后续 `RUN_EXECUTOR_BATCH_TICK` 只会恢复同一 durable intent。
-- `retryable_failure`/`waiting_for_legacy_drain` 是 durable 正常分支，不得生成新 batch。
+- `retryable_failure`/`waiting_for_legacy_drain` 是 durable 正常分支，不得生成新 batch；
+  `permanent_failure` 不得重投，只能等认证回执修复或由用户显式 `/batch-delete`。
 - 不把下游 raw output 当 acceptance；只认严格 JSON object 与精确字段集合。
 - 不在 dispatcher 重试业务 Issue；这里只重投同一个 durable transport intent。
-- 不清理或删除 state 证据。
+- 除 `/batch-delete` 对精确 `permanent_failure` outbox 行的无副本删除外，不清理或删除 state 证据。
 
 ## Chat Output Policy
 

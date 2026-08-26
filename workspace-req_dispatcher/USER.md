@@ -54,6 +54,17 @@ stuck 驱逐会按新值自动派生；旧 FIFO active/pending 保留创建时�
 也可粘贴该仓库的 Issue URL。命令不要求知道 batch ID；它会中断并归档该仓库在 executor
 与 dispatcher 两侧的待执行/运行中链路，随后可重新提交同一 Issue 或 batch。
 
+如果 batch 因 executor 返回不符合严格 acceptance 契约而进入 `permanent_failure`，可按精确 ID
+从 dispatcher durable outbox 永久删除：
+
+```text
+/batch-delete reqd-batch-208 reqd-batch-209
+```
+
+该命令不会联系或停止 executor，只删除 `permanent_failure` hot outbox 行，且不保留其中的
+payload/nonce 副本；活动、已收到回执、已受理或已有 mirror 的 batch 会被拒绝，需按仓库使用
+`/mission-stop`。重复删除幂等返回未找到的 batch ID。
+
 执行请求必须给出完整 `group/project`、GitLab Issue/repository URL，或正整数 GitLab project ID，
 并使用以下一种 selector。project ID 在只配置一个 GitLab 实例时可单独使用；配置多个实例时
 必须同时给出 host。若路径和 ID 同时出现，两者必须指向同一项目：
